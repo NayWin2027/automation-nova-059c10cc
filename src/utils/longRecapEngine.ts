@@ -7,6 +7,31 @@ import {
 
 export const OUT_RATE = 48000;
 
+export type SpeakerKind = "ADULT_MALE" | "ADULT_FEMALE" | "BOY" | "GIRL" | "NARRATOR";
+export interface TimedDialogue { t: number; end?: number; text: string; speaker?: SpeakerKind; }
+export const LONG_RECAP_VOICES = [
+  { id: "my-MM-ThihaNeural", label: "သီဟ", gender: "male" },
+  { id: "en-US-AndrewMultilingualNeural", label: "Andrew (Multilingual)", gender: "male" },
+  { id: "en-US-BrianMultilingualNeural", label: "Brian (Multilingual)", gender: "male" },
+  { id: "de-DE-FlorianMultilingualNeural", label: "Florian (Multilingual)", gender: "male" },
+  { id: "fr-FR-RemyMultilingualNeural", label: "Remy (Multilingual)", gender: "male" },
+  { id: "en-US-AvaMultilingualNeural", label: "Ava (Multilingual)", gender: "female" },
+  { id: "en-US-EmmaMultilingualNeural", label: "Emma (Multilingual)", gender: "female" },
+  { id: "de-DE-SeraphinaMultilingualNeural", label: "Seraphina (Multilingual)", gender: "female" },
+  { id: "fr-FR-VivienneMultilingualNeural", label: "Vivienne (Multilingual)", gender: "female" },
+  { id: "my-MM-NilarNeural", label: "နီလာ (မူရင်း)", gender: "female" },
+] as const;
+export const DEFAULT_MALE_VOICE = "my-MM-ThihaNeural";
+export const DEFAULT_FEMALE_VOICE = "en-US-AvaMultilingualNeural";
+export interface DialogueVoices { auto: boolean; male: string; female: string; narrator: string; }
+export function resolveDialogueVoice(speaker: SpeakerKind | undefined, voices: DialogueVoices) {
+  if (!voices.auto || !speaker || speaker === "NARRATOR")
+    return { voice: voices.narrator, pitch: "+0Hz", rate: "+0%" };
+  const female = speaker === "ADULT_FEMALE" || speaker === "GIRL";
+  const child = speaker === "BOY" || speaker === "GIRL";
+  return { voice: female ? voices.female : voices.male, pitch: child ? "+25Hz" : "+0Hz", rate: "+0%" };
+}
+
 export interface NarrationClip { start: number; buffer: AudioBuffer; }
 
 let aacReady: Promise<void> | null = null;
@@ -27,29 +52,24 @@ export async function getMediaDuration(file: Blob): Promise<number> {
   try { return await input.computeDuration(); } finally { input.dispose?.(); }
 }
 
-/** Places clips on a part-length timeline (no overlaps, speed-fit up to 1.2x). */
+/** Keep the selected tone and original start time; never speed up or delay dialogue. */
 export async function buildNarrationTrack(clips: NarrationClip[], partDur: number) {
   const len = Math.max(1, Math.ceil(partDur * OUT_RATE));
   const ctx = new OfflineAudioContext(1, len, OUT_RATE);
   const active: [number, number][] = [];
   const sorted = [...clips].sort((a, b) => a.start - b.start);
-  let cursor = 0;
-  sorted.forEach((c, i) => {
-    const nextStart = sorted[i + 1]?.start ?? partDur;
-    const at = Math.max(c.start, cursor);
-    if (at >= partDur - 0.3) return;
-    const room = Math.max(0.5, Math.min(nextStart, partDur) - at);
-    const rate = Math.min(1.35, Math.max(1, c.buffer.duration / room));
+  sorted.forEach((c) => {
+    const at = Math.max(0, c.start);
+    if (at >= partDur) return;
     const src = ctx.createBufferSource();
     src.buffer = c.buffer;
-    src.playbackRate.value = rate;
+    src.playbackRate.value = 1;
     const g = ctx.createGain();
     g.gain.value = 1.0;
     src.connect(g).connect(ctx.destination);
     src.start(at);
-    const end = Math.min(partDur, at + c.buffer.duration / rate);
+    const end = Math.min(partDur, at + c.buffer.duration);
     active.push([at, end]);
-    cursor = end + 0.05;
   });
   const rendered = await ctx.startRendering();
   return { track: rendered, active };
@@ -127,27 +147,30 @@ export async function renderPart(o: RenderPartOpts): Promise<Blob> {
 }
 
 /** Parses "[MM:SS] text" / "[H:MM:SS] text" paragraphs. */
-export function parseTimedScript(script: string): { t: number; text: string }[] {
-  const re = /\[\s*(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(?:[-–~]\s*\d{1,2}:\d{2}(?::\d{2})?\s*)?\]/g;
-  const out: { t: number; text: string }[] = [];
-  const marks: { idx: number; len: number; t: number }[] = [];
+export function parseTimedScript(script: string): TimedDialogue[] {
+  const re = /\[\s*(\d{1,3}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?)\s*(?:[-–~]\s*(\d{1,3}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?))?\s*\]/g;
+  const seconds = (value: string) => value.replace(",", ".").split(":").reduce((total, n) => total * 60 + Number(n), 0);
+  const out: TimedDialogue[] = [];
+  const marks: { idx: number; len: number; t: number; end?: number }[] = [];
   let m: RegExpExecArray | null;
   while ((m = re.exec(script))) {
-    const t = m[3] !== undefined ? +m[1] * 3600 + +m[2] * 60 + +m[3] : +m[1] * 60 + +m[2];
-    marks.push({ idx: m.index, len: m[0].length, t });
+    marks.push({ idx: m.index, len: m[0].length, t: seconds(m[1]), end: m[2] ? seconds(m[2]) : undefined });
   }
   marks.forEach((mk, i) => {
-    const text = script.slice(mk.idx + mk.len, marks[i + 1]?.idx ?? script.length).replace(/\[(?:DIALOGUE|NARRATOR)[^\]]*\]/gi, "").replace(/["“”]/g, "").replace(/\s+/g, " ").trim();
-    if (text.length > 1) out.push({ t: mk.t, text });
+    const raw = script.slice(mk.idx + mk.len, marks[i + 1]?.idx ?? script.length);
+    const tag = raw.match(/\[(ADULT_MALE|ADULT_FEMALE|MALE|FEMALE|BOY|GIRL|NARRATOR)\]/i)?.[1].toUpperCase();
+    const speaker = tag === "MALE" ? "ADULT_MALE" : tag === "FEMALE" ? "ADULT_FEMALE" : tag as SpeakerKind | undefined;
+    const text = raw.replace(/\[(?:ADULT_MALE|ADULT_FEMALE|MALE|FEMALE|BOY|GIRL|DIALOGUE|NARRATOR)[^\]]*\]/gi, "").replace(/["“”]/g, "").replace(/\s+/g, " ").trim();
+    if (text.length > 1) out.push({ t: mk.t, end: mk.end, text, speaker });
   });
   if (!out.length && script.trim()) out.push({ t: 0, text: script.trim() });
   return out;
 }
 
 /** If the AI returned absolute movie times, shift them to part-relative. */
-export function toPartRelative(items: { t: number; text: string }[], partStart: number, partDur: number) {
+export function toPartRelative(items: TimedDialogue[], partStart: number, partDur: number) {
   const maxT = Math.max(...items.map((i) => i.t));
   const minT = Math.min(...items.map((i) => i.t));
   const absolute = partStart > 0 && maxT > partDur + 5 && minT >= partStart - 10;
-  return items.map((i) => ({ ...i, t: Math.max(0, Math.min(partDur - 1, absolute ? i.t - partStart : i.t)) }));
+  return items.map((i) => ({ ...i, t: Math.max(0, Math.min(partDur - 1, absolute ? i.t - partStart : i.t)), end: i.end === undefined ? undefined : Math.min(partDur, absolute ? i.end - partStart : i.end) }));
 }

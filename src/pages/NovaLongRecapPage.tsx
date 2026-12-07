@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArrowLeft, Upload, Download, Loader2, Film, Square, Sparkles, ShieldCheck, Subtitles } from "lucide-react";
+import { ArrowLeft, Upload, Download, Loader2, Film, Square, Sparkles, ShieldCheck, Subtitles, Volume2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
@@ -15,6 +15,12 @@ import {
   renderPart,
   toPartRelative,
   type NarrationClip,
+  type TimedDialogue,
+  type SpeakerKind,
+  LONG_RECAP_VOICES,
+  DEFAULT_MALE_VOICE,
+  DEFAULT_FEMALE_VOICE,
+  resolveDialogueVoice,
 } from "@/utils/longRecapEngine";
 
 type Mode = "movie" | "recap";
@@ -27,18 +33,7 @@ interface PartResult {
   status: string;
 }
 
-const VOICES = [
-  { id: "my-MM-ThihaNeural", label: "သီဟ (ယောက်ျား)" },
-  { id: "my-MM-NilarNeural", label: "နီလာ (မိန်းမ)" },
-  { id: "en-US-AndrewMultilingualNeural", label: "Andrew (Multilingual)" },
-  { id: "en-US-BrianMultilingualNeural", label: "Brian (Multilingual)" },
-  { id: "en-US-AvaMultilingualNeural", label: "Ava (Multilingual)" },
-  { id: "en-US-EmmaMultilingualNeural", label: "Emma (Multilingual)" },
-  { id: "de-DE-FlorianMultilingualNeural", label: "Florian (Multilingual)" },
-  { id: "de-DE-SeraphinaMultilingualNeural", label: "Seraphina (Multilingual)" },
-  { id: "fr-FR-RemyMultilingualNeural", label: "Remy (Multilingual)" },
-  { id: "fr-FR-VivienneMultilingualNeural", label: "Vivienne (Multilingual)" },
-];
+const VOICES = LONG_RECAP_VOICES;
 
 const PART_OPTIONS = [
   { value: 0, label: "🌟 Full Movie (၁ ကားလုံး အစအဆုံး)" },
@@ -166,13 +161,19 @@ const NovaLongRecapPage = () => {
   const stopRef = useRef(false);
   const fileUriRef = useRef<string | null>(null);
   // 🔄 Checkpoints: finished 10-min windows + finished parts survive errors
-  const winCacheRef = useRef(new Map<string, { items: { t: number; text: string }[]; clips: NarrationClip[] }>());
+  const winCacheRef = useRef(new Map<string, { items: TimedDialogue[]; clips: NarrationClip[] }>());
   const donePartsRef = useRef(new Map<string, { url: string; srtUrl?: string; tail: string }>());
   const [canResume, setCanResume] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [duration, setDuration] = useState(0);
   const [mode, setMode] = useState<Mode>("movie");
-  const [voice, setVoice] = useState(VOICES[0].id);
+  const [voice, setVoice] = useState<string>(DEFAULT_MALE_VOICE);
+  const [autoVoices, setAutoVoices] = useState(true);
+  const [maleVoice, setMaleVoice] = useState<string>(DEFAULT_MALE_VOICE);
+  const [femaleVoice, setFemaleVoice] = useState<string>(DEFAULT_FEMALE_VOICE);
+  const [previewing, setPreviewing] = useState<SpeakerKind | null>(null);
+  const voiceConfig = { auto: autoVoices, male: maleVoice, female: femaleVoice, narrator: voice };
+  const voiceCacheKey = JSON.stringify(voiceConfig);
   const [partMin, setPartMin] = useState<number>(0);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
@@ -310,7 +311,7 @@ const NovaLongRecapPage = () => {
     const dur = end - start;
     const modeRule =
       mode === "movie"
-        ? `This is TRUE LIP-SYNC DUBBING of a FULL-LENGTH MOVIE into Burmese — NOT a recap and NOT a summary. Translate EVERY line the characters actually speak, in order, at the exact moment they speak it. The output keeps the EXACT ORIGINAL length (${fmt(dur)}).`
+        ? `This is dialogue-timed DUBBING of a FULL-LENGTH MOVIE into Burmese — NOT a recap and NOT a summary. Translate EVERY line the characters actually speak, in order, at the exact moment they speak it. The output keeps the EXACT ORIGINAL length (${fmt(dur)}).`
         : `This source is a video in another language (it may contain a narrator). TRUE DUBBING: translate EVERY spoken sentence (narrator and characters) into Burmese, line by line, at the exact original timing. Never summarise or skip.`;
 
     const body = {
@@ -325,12 +326,15 @@ const NovaLongRecapPage = () => {
       apiMode: ownKey ? "own" : "app",
       ...(ownKey ? { ownApiKey: ownKey } : {}),
       narrationStyle: "HYBRID",
+      editorRules: "For this standalone dubbing request, speaker classification metadata is mandatory and takes priority over recap formatting rules: every spoken line must contain [ADULT_MALE], [ADULT_FEMALE], [BOY], [GIRL] or [NARRATOR]. Keep those tags intact in all translation, continuation and repair passes. Prefer fractional speech start/end ranges; if the single [MM:SS] format is retained, still append the speaker tag before the dialogue. No hook, scene commentary or narration padding.",
       niche: `You are a professional Burmese film DUBBING translator (not a recap narrator). ${modeRule}`,
       extraInstructions: `${total > 1 ? `PART ${idx + 1} of ${total}. ` : ""}Dub ALL speech between ${fmt(start)} and ${fmt(end)} of the source.
 - DUBBING MODE: one paragraph per spoken line / speaker turn. 100% of spoken lines translated, zero skipping, zero merging, zero summarising. Do NOT add a recap, hook, intro, outro or commentary.
 - Narrator lines are allowed ONLY when there is a long (8s+) silent stretch and must be very short. Otherwise output dialogue only.
-- TIMESTAMPS: Each paragraph starts with ONE [MM:SS] = the exact second the speaker starts, measured FROM THE START OF THIS PART (first second [00:00], last [${fmt(dur)}]). No time ranges.
-- LENGTH: each Burmese line must be speakable within the time the original speaker talks (until the next line starts). Keep it tight and natural.
+- TIMESTAMPS: Each paragraph starts with [MM:SS.mmm - MM:SS.mmm], the observed speech start and end measured FROM THE START OF THIS WINDOW, between zero and ${dur} seconds. Use actual speech boundaries, not evenly spaced estimates.
+- SPEAKER: Immediately after each timestamp add exactly one tag: [ADULT_MALE], [ADULT_FEMALE], [BOY], [GIRL] or [NARRATOR]. Match the actual speaker using visible and audible evidence. Keep the same character's classification consistent throughout. Tags are metadata only, never spoken words; use names or relationships in dialogue, not generic gender labels.
+- LENGTH: Translate faithfully into concise natural Burmese that fits the observed speech duration at normal speed. Preserve every line and its meaning; do not omit content to force a fit. No exaggerated fast delivery.
+- Current year: 2026.
 - Modern spoken Burmese (တယ်/တာ/လဲ). No source-language characters at all.
 - Output ONLY the timestamped lines.${prevTail ? `\n- PREVIOUS PART ENDED WITH: ${prevTail}` : ""}`,
       generationConfig: { maxOutputTokens: 16000, temperature: 0.6 },
@@ -343,7 +347,14 @@ const NovaLongRecapPage = () => {
         body: JSON.stringify(body),
       });
       const j = await r.json().catch(() => ({}));
-      if (r.ok && !j.error && !j.fallback && j.script) return String(j.script);
+      if (r.ok && !j.error && !j.fallback && j.script) {
+        const script = String(j.script);
+        const lines = parseTimedScript(script);
+        if (lines.length && (!autoVoices || lines.every((line) => line.speaker))) return script;
+        if (attempt === 4) throw new Error("AI က ဇာတ်ကောင်အသံအမျိုးအစား မခွဲပေးနိုင်သေးပါ။ ရပ်ထားတဲ့နေရာကနေ ပြန်စမ်းပါ။");
+        setMsg("ဇာတ်ကောင်အသံအမျိုးအစား ခွဲပေးဖို့ ပြန်စမ်းနေပါတယ်…");
+        continue;
+      }
       if (attempt === 4) throw new Error(j.error || `Script ရေးမရပါ (${r.status})`);
       setMsg(`⏳ Google AI မအားသေးလို့ Model အသစ်နဲ့ ${8 * (attempt + 1)} စက္ကန့်နေ ပြန်စမ်းပါမယ် (${attempt + 1}/4)…`);
       await new Promise((res) => setTimeout(res, 8000 * (attempt + 1)));
@@ -351,16 +362,17 @@ const NovaLongRecapPage = () => {
     return "";
   };
 
-  const speak = async (text: string, ctx: AudioContext): Promise<AudioBuffer> => {
+  const speak = async (text: string, ctx: AudioContext, speaker?: SpeakerKind): Promise<AudioBuffer> => {
+    const profile = resolveDialogueVoice(speaker, voiceConfig);
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const r = await fetch(FN + "edge-tts", {
           method: "POST",
           headers: await authHeaders(),
-          body: JSON.stringify({ text, voice, skipCreditDeduction: true }),
+          body: JSON.stringify({ text, ...profile, skipCreditDeduction: true }),
         });
         const j = await r.json();
-        if (!j.audio) throw new Error(j.error || "TTS failed");
+        if (!j.audio) throw new Error(`${profile.voice}: ${j.error || "အသံထုတ်မရပါ"}`);
         const bytes = Uint8Array.from(atob(j.audio), (c) => c.charCodeAt(0));
         return await ctx.decodeAudioData(bytes.buffer);
       } catch (e) {
@@ -369,6 +381,28 @@ const NovaLongRecapPage = () => {
       }
     }
     throw new Error("TTS failed");
+  };
+
+  const previewVoice = async (speaker: SpeakerKind) => {
+    if (busy || previewing) return;
+    setPreviewing(speaker);
+    const ctx = new AudioContext();
+    try {
+      await ctx.resume();
+      const buffer = await speak("မင်္ဂလာပါ။ ဒီနေ့ ဘယ်လိုနေလဲ။", ctx, speaker);
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(ctx.destination);
+      await new Promise<void>((resolve) => {
+        source.onended = () => resolve();
+        source.start();
+      });
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "ဒီအသံကို စမ်းမရသေးပါ");
+    } finally {
+      await ctx.close();
+      setPreviewing(null);
+    }
   };
 
   const run = async () => {
@@ -407,7 +441,7 @@ const NovaLongRecapPage = () => {
         if (stopRef.current) break;
         const dur = p.end - p.start;
         const label = total === 1 ? "Full Movie (၁ ကားလုံး)" : `အပိုင်း ${p.index + 1}/${total}`;
-        const partKey = `${voice}|${mode}|${p.start}-${p.end}`;
+        const partKey = `${voiceCacheKey}|${mode}|${p.start}-${p.end}`;
         const doneP = donePartsRef.current.get(partKey);
         if (doneP) {
           upd(p.index, { status: "✅ ပြီးပါပြီ", url: doneP.url, srtUrl: doneP.srtUrl });
@@ -424,7 +458,7 @@ const NovaLongRecapPage = () => {
         for (let wi = 0; wi < wins.length; wi++) {
           if (stopRef.current) break;
           const [ws, we] = wins[wi];
-          const wKey = `${voice}|${mode}|${ws}-${we}`;
+          const wKey = `${voiceCacheKey}|${mode}|${ws}-${we}`;
           const wLabel = wins.length > 1 ? `${label} · ${wi + 1}/${wins.length}` : label;
           let cached = winCacheRef.current.get(wKey);
           if (cached) {
@@ -441,8 +475,9 @@ const NovaLongRecapPage = () => {
             const queue = [...items];
             const worker = async () => {
               while (queue.length && !stopRef.current) {
-                const it = queue.shift()!;
-                wClips.push({ start: it.t, buffer: await speak(it.text, ctx) });
+                const it = queue.shift();
+                if (!it) break;
+                wClips.push({ start: it.t, buffer: await speak(it.text, ctx, it.speaker) });
                 done++;
                 setPct(Math.round((done / items.length) * 100));
                 setMsg(`🎙️ ${wLabel} — မြန်မာအသံသွင်းနေပါတယ် ${done}/${items.length}`);
@@ -493,7 +528,7 @@ const NovaLongRecapPage = () => {
         const url = URL.createObjectURL(blob);
         donePartsRef.current.set(partKey, { url, srtUrl: srtBlobUrl, tail: prevTail });
         // free window cache for this finished part
-        wins.forEach(([ws, we]) => winCacheRef.current.delete(`${voice}|${mode}|${ws}-${we}`));
+        wins.forEach(([ws, we]) => winCacheRef.current.delete(`${voiceCacheKey}|${mode}|${ws}-${we}`));
         upd(p.index, { status: "✅ ပြီးပါပြီ", url, srtUrl: srtBlobUrl });
 
         const fileNameSuffix = total === 1 ? "_dubbed_full.mp4" : `_part${p.index + 1}.mp4`;
@@ -577,12 +612,46 @@ const NovaLongRecapPage = () => {
           </p>
         </div>
 
-        <div className="grid grid-cols-2 gap-3">
+        <div className="space-y-3">
+          <label className="flex items-center justify-between gap-3 text-sm">
+            <span>ဇာတ်ကောင်အလိုက် ကျား / မ / ကလေးအသံ</span>
+            <Switch checked={autoVoices} onCheckedChange={setAutoVoices} disabled={busy || !!previewing} />
+          </label>
+          {autoVoices && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {([
+                ["male", "လူကြီးကျားအသံ", maleVoice, setMaleVoice],
+                ["female", "လူကြီးမအသံ", femaleVoice, setFemaleVoice],
+              ] as const).map(([gender, label, selected, update]) => (
+                <label key={gender} className="text-sm space-y-1 min-w-0">
+                  <span className="text-muted-foreground">{label}</span>
+                  <select aria-label={label} value={selected} onChange={(e) => update(e.target.value)} disabled={busy || !!previewing}
+                    className="w-full rounded-lg border border-border bg-secondary px-2 py-2 text-sm">
+                    {VOICES.filter((v) => v.gender === gender).map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
+                  </select>
+                </label>
+              ))}
+              {([
+                ["ADULT_MALE", "လူကြီးကျားအသံ စမ်းမယ်"],
+                ["ADULT_FEMALE", "လူကြီးမအသံ စမ်းမယ်"],
+                ["BOY", "ကလေးကျားသံ စမ်းမယ်"],
+                ["GIRL", "ကလေးမသံ စမ်းမယ်"],
+              ] as const).map(([speaker, label]) => (
+                <Button key={speaker} variant="outline" size="sm" disabled={busy || !!previewing} onClick={() => previewVoice(speaker)}>
+                  {previewing === speaker ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Volume2 className="w-4 h-4 mr-2" />}{label}
+                </Button>
+              ))}
+              <p className="text-xs text-muted-foreground sm:col-span-2">ကလေးသံများ — ရွေးထားတဲ့ လူကြီးအသံကို အသံမြှင့်ညှိထားတာ</p>
+            </div>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <label className="text-sm space-y-1">
-            <span className="text-muted-foreground">မြန်မာအသံ</span>
+            <span className="text-muted-foreground">{autoVoices ? "နောက်ခံပြောသူအသံ" : "မြန်မာအသံ"}</span>
             <select
               value={voice}
-              disabled={busy}
+              disabled={busy || !!previewing}
               onChange={(e) => setVoice(e.target.value)}
               className="w-full rounded-lg border border-border bg-secondary px-2 py-2 text-sm"
             >
@@ -692,7 +761,7 @@ const NovaLongRecapPage = () => {
         )}
 
         <div className="flex gap-2">
-          <Button className="flex-1" disabled={!file || !duration || busy} onClick={run}>
+          <Button className="flex-1" disabled={!file || !duration || busy || !!previewing} onClick={run}>
             {busy ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Film className="w-4 h-4 mr-2" />}
             {busy ? "လုပ်ဆောင်နေပါသည်…" : canResume ? "🔄 ရပ်သွားသည့်နေရာမှ ဆက်လုပ်မည်" : "START DUBBING"}
           </Button>

@@ -1,1 +1,2 @@
 - Nova Long Recap (/long-recap) is a standalone tool (src/pages/NovaLongRecapPage.tsx + src/utils/longRecapEngine.ts) using mediabunny stream-copy; never share code with RecapVideoNVPage so locked blocks stay untouched.
+- Keep Long Recap speaker routing, voice profiles and timestamp parsing local to its standalone engine; pass existing TTS request overrides without changing shared functions so other tools retain their behavior.
