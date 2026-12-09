@@ -20,6 +20,9 @@ import {
   LONG_RECAP_VOICES,
   DEFAULT_MALE_VOICE,
   DEFAULT_FEMALE_VOICE,
+  DUB_LANGUAGES,
+  voiceForLanguage,
+  originalSoundGains,
   resolveDialogueVoice,
 } from "@/utils/longRecapEngine";
 
@@ -182,6 +185,9 @@ const NovaLongRecapPage = () => {
 
   // 🛡️ Copyright & Subtitle Settings
   const [antiCopyright, setAntiCopyright] = useState(true);
+  const [dubLang, setDubLang] = useState("BURMESE");
+  const [dialogueBg, setDialogueBg] = useState(10);
+  const langName = DUB_LANGUAGES.find(([k]) => k === dubLang)?.[1].replace(/.*\((.*)\)/, "$1") || dubLang;
 
   // 🔑 Own Gemini API Key (session only)
   const [ownApiKey, setOwnApiKey] = useState(() => {
@@ -311,13 +317,13 @@ const NovaLongRecapPage = () => {
     const dur = end - start;
     const modeRule =
       mode === "movie"
-        ? `This is dialogue-timed DUBBING of a FULL-LENGTH MOVIE into Burmese — NOT a recap and NOT a summary. Translate EVERY line the characters actually speak, in order, at the exact moment they speak it. The output keeps the EXACT ORIGINAL length (${fmt(dur)}).`
-        : `This source is a video in another language (it may contain a narrator). TRUE DUBBING: translate EVERY spoken sentence (narrator and characters) into Burmese, line by line, at the exact original timing. Never summarise or skip.`;
+        ? `This is dialogue-timed DUBBING of a FULL-LENGTH MOVIE into ${langName} — NOT a recap and NOT a summary. Translate EVERY line the characters actually speak, in order, at the exact moment they speak it. The output keeps the EXACT ORIGINAL length (${fmt(dur)}).`
+        : `This source is a video in another language (it may contain a narrator). TRUE DUBBING: translate EVERY spoken sentence (narrator and characters) into ${langName}, line by line, at the exact original timing. Never summarise or skip.`;
 
     const body = {
       fileUri: uri,
       fileMimeType: mime,
-      language: "BURMESE",
+      language: dubLang,
       sourceDurationSec: dur,
       videoStartSec: start,
       videoEndSec: end,
@@ -327,15 +333,15 @@ const NovaLongRecapPage = () => {
       ...(ownKey ? { ownApiKey: ownKey } : {}),
       narrationStyle: "HYBRID",
       editorRules: "For this standalone dubbing request, speaker classification metadata is mandatory and takes priority over recap formatting rules: every spoken line must contain [ADULT_MALE], [ADULT_FEMALE], [BOY], [GIRL] or [NARRATOR]. Keep those tags intact in all translation, continuation and repair passes. Prefer fractional speech start/end ranges; if the single [MM:SS] format is retained, still append the speaker tag before the dialogue. No hook, scene commentary or narration padding.",
-      niche: `You are a professional Burmese film DUBBING translator (not a recap narrator). ${modeRule}`,
+      niche: `You are a professional ${langName} film DUBBING translator (not a recap narrator). ${modeRule}`,
       extraInstructions: `${total > 1 ? `PART ${idx + 1} of ${total}. ` : ""}Dub ALL speech between ${fmt(start)} and ${fmt(end)} of the source.
 - DUBBING MODE: one paragraph per spoken line / speaker turn. 100% of spoken lines translated, zero skipping, zero merging, zero summarising. Do NOT add a recap, hook, intro, outro or commentary.
 - Narrator lines are allowed ONLY when there is a long (8s+) silent stretch and must be very short. Otherwise output dialogue only.
 - TIMESTAMPS: Each paragraph starts with [MM:SS.mmm - MM:SS.mmm], the observed speech start and end measured FROM THE START OF THIS WINDOW, between zero and ${dur} seconds. Use actual speech boundaries, not evenly spaced estimates.
 - SPEAKER: Immediately after each timestamp add exactly one tag: [ADULT_MALE], [ADULT_FEMALE], [BOY], [GIRL] or [NARRATOR]. Match the actual speaker using visible and audible evidence. Keep the same character's classification consistent throughout. Tags are metadata only, never spoken words; use names or relationships in dialogue, not generic gender labels.
-- LENGTH: Translate faithfully into concise natural Burmese that fits the observed speech duration at normal speed. Preserve every line and its meaning; do not omit content to force a fit. No exaggerated fast delivery.
+- LENGTH: Translate faithfully into concise natural ${langName} that fits the observed speech duration at normal speed. Preserve every line and its meaning; do not omit content to force a fit. No exaggerated fast delivery.
 - Current year: 2026.
-- Modern spoken Burmese (တယ်/တာ/လဲ). No source-language characters at all.
+- ${dubLang === "BURMESE" ? "Modern spoken Burmese (တယ်/တာ/လဲ)." : `Natural modern spoken ${langName}.`} No source-language characters at all.
 - Output ONLY the timestamped lines.${prevTail ? `\n- PREVIOUS PART ENDED WITH: ${prevTail}` : ""}`,
       generationConfig: { maxOutputTokens: 16000, temperature: 0.6 },
     };
@@ -363,7 +369,8 @@ const NovaLongRecapPage = () => {
   };
 
   const speak = async (text: string, ctx: AudioContext, speaker?: SpeakerKind): Promise<AudioBuffer> => {
-    const profile = resolveDialogueVoice(speaker, voiceConfig);
+    const base = resolveDialogueVoice(speaker, voiceConfig);
+    const profile = { ...base, voice: voiceForLanguage(base.voice, dubLang) };
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const r = await fetch(FN + "edge-tts", {
@@ -509,8 +516,9 @@ const NovaLongRecapPage = () => {
           end: p.end,
           narration: track,
           active,
-          duckDuring: mode === "movie" ? 0.22 : 0.06,
-          duckIdle: mode === "movie" ? 0.9 : 0.15,
+          ...originalSoundGains(dialogueBg, antiCopyright),
+          ...(mode === "movie" ? {} : { duckIdle: 0.15 }),
+          audioShift: antiCopyright,
           subtitles: allItems,
           antiCopyright,
           mirror: mirrorVideo,
@@ -677,6 +685,22 @@ const NovaLongRecapPage = () => {
                 </option>
               ))}
             </select>
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <label className="text-sm space-y-1">
+            <span className="text-muted-foreground">Dubbing ဘာသာစကား</span>
+            <select aria-label="Dubbing ဘာသာစကား" value={dubLang} disabled={busy} onChange={(e) => setDubLang(e.target.value)}
+              className="w-full rounded-lg border border-border bg-secondary px-2 py-2 text-sm">
+              {DUB_LANGUAGES.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+            </select>
+          </label>
+          <label className="text-sm space-y-1">
+            <span className="text-muted-foreground">စကားပြောချိန် မူရင်းနောက်ခံအသံ — {dialogueBg}%</span>
+            <input aria-label="စကားပြောချိန် မူရင်းနောက်ခံအသံ" type="range" min={0} max={15} step={1} value={dialogueBg} disabled={busy}
+              onChange={(e) => setDialogueBg(+e.target.value)} className="w-full accent-primary" />
+            <span className="block text-[11px] text-muted-foreground">0% = စကားပြောချိန် မူရင်းအသံ လုံးဝမကြားရ</span>
           </label>
         </div>
 

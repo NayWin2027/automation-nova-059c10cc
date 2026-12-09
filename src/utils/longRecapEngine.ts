@@ -32,6 +32,26 @@ export function resolveDialogueVoice(speaker: SpeakerKind | undefined, voices: D
   return { voice: female ? voices.female : voices.male, pitch: child ? "+25Hz" : "+0Hz", rate: "+0%" };
 }
 
+export const DUB_LANGUAGES = [
+  ["BURMESE", "မြန်မာ"], ["ENGLISH", "English"], ["THAI", "ထိုင်း (Thai)"], ["CHINESE", "တရုတ် (Chinese)"],
+  ["JAPANESE", "ဂျပန် (Japanese)"], ["KOREAN", "ကိုရီးယား (Korean)"], ["VIETNAMESE", "ဗီယက်နမ် (Vietnamese)"],
+  ["INDONESIAN", "အင်ဒိုနီးရှား (Indonesian)"], ["FILIPINO", "ဖိလစ်ပိုင် (Filipino)"], ["HINDI", "ဟိန္ဒီ (Hindi)"],
+  ["SPANISH", "စပိန် (Spanish)"], ["FRENCH", "ပြင်သစ် (French)"], ["GERMAN", "ဂျာမန် (German)"],
+  ["RUSSIAN", "ရုရှား (Russian)"], ["PORTUGUESE", "ပေါ်တူဂီ (Portuguese)"], ["ITALIAN", "အီတလီ (Italian)"],
+  ["ARABIC", "အာရပ် (Arabic)"],
+] as const;
+
+/** Burmese-only voices cannot speak other languages; swap them for multilingual ones. */
+export function voiceForLanguage(voice: string, lang: string) {
+  if (lang === "BURMESE" || !voice.startsWith("my-MM")) return voice;
+  return voice === "my-MM-NilarNeural" ? DEFAULT_FEMALE_VOICE : "en-US-AndrewMultilingualNeural";
+}
+
+/** Original-sound levels: dialogue level is user-chosen 0–15%; idle is lowered when copyright protection is on. */
+export function originalSoundGains(dialoguePct: number, antiCopyright: boolean) {
+  return { duckDuring: Math.min(15, Math.max(0, dialoguePct)) / 100, duckIdle: antiCopyright ? 0.7 : 0.9 };
+}
+
 export interface NarrationClip { start: number; buffer: AudioBuffer; }
 
 let aacReady: Promise<void> | null = null;
@@ -85,6 +105,8 @@ export interface RenderPartOpts {
   duckDuring: number;
   /** original-audio gain when narrator is silent */
   duckIdle: number;
+  /** subtly re-colour the original sound so it no longer matches the source waveform */
+  audioShift?: boolean;
   onProgress?: (p: number) => void;
 }
 
@@ -104,6 +126,7 @@ export async function renderPart(o: RenderPartOpts): Promise<Blob> {
     return o.duckIdle;
   };
   let tsBase: number | null = null;
+  const lp = [0, 0];
   const conversion = await Conversion.init({
     input, output,
     trim: { start: o.start, end: o.end },
@@ -127,7 +150,9 @@ export async function renderPart(o: RenderPartOpts): Promise<Blob> {
           const base = ch * n;
           for (let i = 0; i < n; i++) {
             const j = off + i;
-            const v = tmp[i] * g + (j >= 0 && j < nar.length ? nar[j] * 1.15 : 0);
+            let x = tmp[i];
+            if (o.audioShift) { lp[ch] += 0.35 * (x - lp[ch]); x = 0.8 * x + 0.2 * lp[ch] * (ch === 0 ? 1 : 0.92); }
+            const v = x * g + (j >= 0 && j < nar.length ? nar[j] * 1.15 : 0);
             out[base + i] = v > 1 ? 1 : v < -1 ? -1 : v;
           }
         }

@@ -1617,11 +1617,11 @@ ${lastLines}`;
       try {
         const transPrompt = `You are an expert movie recap translator.
 The script below contains foreign characters or phonetic transcriptions of foreign speech.
-Translate EVERY sentence (both narration and [DIALOGUE] lines) into 100% natural, modern spoken BURMESE (စကားပြောဟန် မြန်မာစကားစစ်စစ်).
+Translate EVERY sentence (both narration and [DIALOGUE] lines) into 100% natural, modern spoken ${lang === "BURMESE" ? "BURMESE (စကားပြောဟန် မြန်မာစကားစစ်စစ်)" : lang}.
 
 CRITICAL RULES:
 1. Keep all timecodes [MM:SS] and tags like [DIALOGUE:EMOTION] exactly intact byte-for-byte.
-2. Translate the actual MEANING of dialogue lines into modern Burmese (do NOT keep foreign phonetic sounds like နီဟောင်/ခေါပ်ခုန်).
+2. Translate the actual MEANING of dialogue lines into modern ${lang} (do NOT keep foreign phonetic sounds like နီဟောင်/ခေါပ်ခုန်).
 3. Do NOT use formal/literary Burmese: NO "သည်", "ထို့အပြင်", "ကာ", "သကဲ့သို့", "ထို့ကြောင့်". Use modern spoken: "ဒါ့အပြင်", "ဒါကြောင့်", "သလို", "ပြီး", "တယ်/တာ/လဲ/ဟာ".
 4. Output ONLY the translated script. No explanations, no notes.
 

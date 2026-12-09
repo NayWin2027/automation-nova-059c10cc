@@ -68,3 +68,12 @@ describe("Long Recap dialogue timing", () => {
     } finally { vi.unstubAllGlobals(); }
   });
 });
+import { originalSoundGains, voiceForLanguage } from "./longRecapEngine";
+describe("Long Recap original sound levels", () => {
+  it("uses the chosen dialogue level", () => { expect(originalSoundGains(10, true).duckDuring).toBe(0.1); });
+  it("never lets dialogue level exceed 15%", () => { expect(originalSoundGains(40, true).duckDuring).toBe(0.15); });
+  it("allows fully silencing original sound during dialogue", () => { expect(originalSoundGains(0, false).duckDuring).toBe(0); });
+  it("lowers idle original sound when copyright protection is on", () => { expect(originalSoundGains(10, true).duckIdle).toBeLessThan(1); });
+  it("swaps Burmese-only voices for other languages", () => { expect(voiceForLanguage("my-MM-ThihaNeural", "THAI")).not.toMatch(/^my-MM/); });
+  it("keeps Burmese voices for Burmese", () => { expect(voiceForLanguage("my-MM-ThihaNeural", "BURMESE")).toBe("my-MM-ThihaNeural"); });
+});
