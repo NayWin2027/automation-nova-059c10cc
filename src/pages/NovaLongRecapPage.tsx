@@ -25,6 +25,7 @@ import {
   originalSoundGains,
   resolveDialogueVoice,
 } from "@/utils/longRecapEngine";
+import { MICRO_PART_SECONDS, planMicroParts, type LogoPosition } from "@/utils/longRecapStudio";
 
 type Mode = "movie" | "recap";
 interface PartResult {
@@ -39,6 +40,7 @@ interface PartResult {
 const VOICES = LONG_RECAP_VOICES;
 
 const PART_OPTIONS = [
+  { value: 1, label: "၁ မိနစ် (60s) တစ်ပိုင်း" },
   { value: 0, label: "🌟 Full Movie (၁ ကားလုံး အစအဆုံး)" },
   { value: 10, label: "၁၀ မိနစ် တစ်ပိုင်း" },
   { value: 15, label: "၁၅ မိနစ် တစ်ပိုင်း" },
@@ -177,7 +179,12 @@ const NovaLongRecapPage = () => {
   const [previewing, setPreviewing] = useState<SpeakerKind | null>(null);
   const voiceConfig = { auto: autoVoices, male: maleVoice, female: femaleVoice, narrator: voice };
   const voiceCacheKey = JSON.stringify(voiceConfig);
-  const [partMin, setPartMin] = useState<number>(0);
+  const [partMin, setPartMin] = useState<number>(1);
+  const [studioMode, setStudioMode] = useState(false);
+  const [burnSubtitles, setBurnSubtitles] = useState(true);
+  const [logo, setLogo] = useState<File | null>(null);
+  const [logoPosition, setLogoPosition] = useState<LogoPosition>("top-right");
+  const [logoOpacity, setLogoOpacity] = useState(80);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [pct, setPct] = useState(0);
@@ -419,18 +426,25 @@ const NovaLongRecapPage = () => {
     setBusy(true);
 
     const partSec = partMin === 0 ? duration : partMin * 60;
-    const total = Math.ceil(duration / partSec);
-    const plan: PartResult[] = Array.from({ length: total }, (_, i) => ({
+    const micro = studioMode || partMin === 1;
+    const ranges = micro ? planMicroParts(duration) : Array.from({ length: Math.ceil(duration / partSec) }, (_, i) => ({
       index: i,
       start: i * partSec,
       end: Math.min(duration, (i + 1) * partSec),
+    }));
+    const total = ranges.length;
+    const plan: PartResult[] = ranges.map((p) => ({
+      ...p,
       status: "စောင့်ဆိုင်းနေ",
     }));
+    const scriptKey = `${voiceCacheKey}|${mode}|${dubLang}`;
+    const renderKey = JSON.stringify({ scriptKey, dialogueBg, antiCopyright, exportSubtitles, studioMode, burnSubtitles, logoPosition, logoOpacity, logo: logo ? [logo.name, logo.size, logo.lastModified] : null });
 
     setParts(plan);
     const upd = (i: number, patch: Partial<PartResult>) =>
       setParts((p) => p.map((x) => (x.index === i ? { ...x, ...patch } : x)));
 
+    let ctx: AudioContext | undefined;
     try {
       const { data: ts } = await supabase
         .from("safe_tool_settings")
@@ -441,14 +455,15 @@ const NovaLongRecapPage = () => {
 
       const uri = await uploadAudioOnlyToGoogle(file);
       const mime = file.type || "video/mp4";
-      const ctx = new AudioContext({ sampleRate: 48000 });
+      ctx = new AudioContext({ sampleRate: 48000 });
+      const audioContext = ctx;
       let prevTail = "";
 
       for (const p of plan) {
         if (stopRef.current) break;
         const dur = p.end - p.start;
         const label = total === 1 ? "Full Movie (၁ ကားလုံး)" : `အပိုင်း ${p.index + 1}/${total}`;
-        const partKey = `${voiceCacheKey}|${mode}|${p.start}-${p.end}`;
+        const partKey = `${renderKey}|${p.start}-${p.end}`;
         const doneP = donePartsRef.current.get(partKey);
         if (doneP) {
           upd(p.index, { status: "✅ ပြီးပါပြီ", url: doneP.url, srtUrl: doneP.srtUrl });
@@ -457,15 +472,15 @@ const NovaLongRecapPage = () => {
         }
 
         // 🧩 Internal 10-min windows (checkpointed) so one Google error never restarts the movie
-        const WIN = 600;
+        const WIN = micro ? MICRO_PART_SECONDS : 600;
         const wins: [number, number][] = [];
         for (let w = p.start; w < p.end - 0.5; w += WIN) wins.push([w, Math.min(p.end, w + WIN)]);
-        const allItems: { t: number; text: string }[] = [];
+        const allItems: { t: number; end?: number; text: string }[] = [];
         const clips: NarrationClip[] = [];
         for (let wi = 0; wi < wins.length; wi++) {
           if (stopRef.current) break;
           const [ws, we] = wins[wi];
-          const wKey = `${voiceCacheKey}|${mode}|${ws}-${we}`;
+          const wKey = `${scriptKey}|${ws}-${we}`;
           const wLabel = wins.length > 1 ? `${label} · ${wi + 1}/${wins.length}` : label;
           let cached = winCacheRef.current.get(wKey);
           if (cached) {
@@ -484,7 +499,7 @@ const NovaLongRecapPage = () => {
               while (queue.length && !stopRef.current) {
                 const it = queue.shift();
                 if (!it) break;
-                wClips.push({ start: it.t, buffer: await speak(it.text, ctx, it.speaker) });
+                wClips.push({ start: it.t, buffer: await speak(it.text, audioContext, it.speaker) });
                 done++;
                 setPct(Math.round((done / items.length) * 100));
                 setMsg(`🎙️ ${wLabel} — မြန်မာအသံသွင်းနေပါတယ် ${done}/${items.length}`);
@@ -496,7 +511,7 @@ const NovaLongRecapPage = () => {
             winCacheRef.current.set(wKey, cached);
           }
           const off = ws - p.start;
-          cached.items.forEach((i) => allItems.push({ t: i.t + off, text: i.text }));
+          cached.items.forEach((i) => allItems.push({ t: i.t + off, end: i.end === undefined ? undefined : i.end + off, text: i.text }));
           cached.clips.forEach((c) => clips.push({ start: c.start + off, buffer: c.buffer }));
           prevTail = cached.items.slice(-2).map((i) => i.text).join(" ").slice(-600);
         }
@@ -518,16 +533,12 @@ const NovaLongRecapPage = () => {
           active,
           ...originalSoundGains(dialogueBg, antiCopyright),
           ...(mode === "movie" ? {} : { duckIdle: 0.15 }),
-          audioShift: antiCopyright,
-          subtitles: allItems,
-          antiCopyright,
-          mirror: mirrorVideo,
-          speedMultiplier: antiCopyright ? 1.03 : 1.0,
+          ...(studioMode ? { studio: { burnSubtitles, subtitles: allItems, logo: logo ?? undefined, logoPosition, logoOpacity: logoOpacity / 100 } } : {}),
           onProgress: (x) => {
             setPct(Math.round(x * 100));
             setMsg(`🎬 ${label} — MP4 ထုတ်နေပါတယ် ${Math.round(x * 100)}%`);
           },
-        } as any);
+        });
 
         const mins = Math.max(1, Math.round(dur / 60));
         const charge = ownKey ? { success: true, error: "" } : await deductCredits("recap-nv", false, mins * perMin);
@@ -536,7 +547,7 @@ const NovaLongRecapPage = () => {
         const url = URL.createObjectURL(blob);
         donePartsRef.current.set(partKey, { url, srtUrl: srtBlobUrl, tail: prevTail });
         // free window cache for this finished part
-        wins.forEach(([ws, we]) => winCacheRef.current.delete(`${voiceCacheKey}|${mode}|${ws}-${we}`));
+        wins.forEach(([ws, we]) => winCacheRef.current.delete(`${scriptKey}|${ws}-${we}`));
         upd(p.index, { status: "✅ ပြီးပါပြီ", url, srtUrl: srtBlobUrl });
 
         const fileNameSuffix = total === 1 ? "_dubbed_full.mp4" : `_part${p.index + 1}.mp4`;
@@ -546,7 +557,7 @@ const NovaLongRecapPage = () => {
         a.click();
       }
 
-      setCanResume(false);
+      setCanResume(stopRef.current);
       setMsg(stopRef.current ? "⏹ ရပ်လိုက်ပါပြီ" : "✅ လုပ်ဆောင်ချက်အားလုံး အောင်မြင်စွာ ပြီးစီးပါပြီ");
     } catch (e: any) {
       console.error("[long-recap]", e);
@@ -554,6 +565,7 @@ const NovaLongRecapPage = () => {
       setCanResume(true);
       toast.error(e?.message || "မအောင်မြင်ပါ");
     } finally {
+      await ctx?.close().catch(() => {});
       setBusy(false);
     }
   };
@@ -675,7 +687,7 @@ const NovaLongRecapPage = () => {
             <span className="text-muted-foreground">ထုတ်ယူမည့် ပုံစံ</span>
             <select
               value={partMin}
-              disabled={busy}
+              disabled={busy || studioMode}
               onChange={(e) => setPartMin(+e.target.value)}
               className="w-full rounded-lg border border-border bg-secondary px-2 py-2 text-sm font-medium"
             >
@@ -687,6 +699,35 @@ const NovaLongRecapPage = () => {
             </select>
           </label>
         </div>
+
+        <section className="space-y-3 border-y border-border py-4">
+          <label className="flex items-center justify-between gap-3 text-sm">
+            <span>Studio — စာတန်း / Logo</span>
+            <Switch aria-label="Studio" checked={studioMode} disabled={busy} onCheckedChange={(value) => { setStudioMode(value); if (value) setPartMin(1); }} />
+          </label>
+          {studioMode && <div className="space-y-3">
+            <label className="flex items-center justify-between gap-3 text-sm">
+              <span>ဗီဒီယိုပေါ် စာတန်းတင်မယ်</span>
+              <Switch aria-label="ဗီဒီယိုပေါ် စာတန်းတင်မယ်" checked={burnSubtitles} disabled={busy} onCheckedChange={setBurnSubtitles} />
+            </label>
+            <label className="block text-sm space-y-1">
+              <span>Logo (PNG / JPG / WebP)</span>
+              <input aria-label="Logo" type="file" accept="image/png,image/jpeg,image/webp" disabled={busy} className="block w-full text-sm" onChange={(e) => {
+                const selected = e.target.files?.[0];
+                if (selected && selected.size > 5 * 1024 * 1024) { toast.error("Logo ကို 5MB အောက် ရွေးပါ"); e.target.value = ""; return; }
+                setLogo(selected ?? null);
+              }} />
+            </label>
+            {logo && <div className="flex items-center gap-2 text-sm min-w-0"><span className="break-all">{logo.name}</span><Button variant="ghost" size="sm" disabled={busy} onClick={() => setLogo(null)}>ဖယ်မယ်</Button></div>}
+            <label className="block text-sm space-y-1">
+              <span>Logo နေရာ</span>
+              <select aria-label="Logo နေရာ" value={logoPosition} disabled={busy} onChange={(e) => setLogoPosition(e.target.value as LogoPosition)} className="w-full rounded-md border border-border bg-secondary p-2">
+                <option value="top-left">အပေါ် ဘယ်</option><option value="top-right">အပေါ် ညာ</option><option value="bottom-left">အောက် ဘယ်</option><option value="bottom-right">အောက် ညာ</option>
+              </select>
+            </label>
+            <label className="block text-sm space-y-1"><span>Logo အထင်အရှား — {logoOpacity}%</span><input aria-label="Logo အထင်အရှား" className="w-full accent-primary" type="range" min={0} max={100} value={logoOpacity} disabled={busy} onChange={(e) => setLogoOpacity(+e.target.value)} /></label>
+          </div>}
+        </section>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <label className="text-sm space-y-1">
@@ -729,7 +770,7 @@ const NovaLongRecapPage = () => {
           <div className="space-y-2 text-xs">
             <label className="flex items-center justify-between cursor-pointer py-1">
               <span>
-                🛡️ <strong>Copyright Bypass System</strong> (Speed 1.03x + Subtle Zoom + Audio Shift)
+                <strong>စကားမပြောချိန် မူရင်းအသံ လျှော့မယ်</strong>
               </span>
               <input
                 type="checkbox"

@@ -1,3 +1,4 @@
 - Nova Long Recap (/long-recap) is a standalone tool (src/pages/NovaLongRecapPage.tsx + src/utils/longRecapEngine.ts) using mediabunny stream-copy; never share code with RecapVideoNVPage so locked blocks stay untouched.
 - Keep Long Recap speaker routing, voice profiles and timestamp parsing local to its standalone engine; pass existing TTS request overrides without changing shared functions so other tools retain their behavior.
 - Long Recap dub language and original-sound levels live in longRecapEngine (DUB_LANGUAGES, voiceForLanguage, originalSoundGains); Burmese-only voices are swapped for multilingual ones on other languages because they cannot speak them.
+- Long Recap Studio overlays and 60-second planning stay in longRecapStudio.ts; only Studio opts into frame processing, preserving the standalone fast path and other tools.

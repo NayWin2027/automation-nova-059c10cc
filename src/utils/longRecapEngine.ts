@@ -4,6 +4,7 @@ import {
   Input, Output, Conversion, BlobSource, BufferTarget, Mp4OutputFormat, ALL_FORMATS,
   AudioSample, canEncodeAudio,
 } from "mediabunny";
+import { createStudioProcessor, type StudioOptions } from "./longRecapStudio";
 
 export const OUT_RATE = 48000;
 
@@ -107,12 +108,16 @@ export interface RenderPartOpts {
   duckIdle: number;
   /** subtly re-colour the original sound so it no longer matches the source waveform */
   audioShift?: boolean;
+  studio?: StudioOptions;
   onProgress?: (p: number) => void;
 }
 
 export async function renderPart(o: RenderPartOpts): Promise<Blob> {
   await ensureAac();
   const input = new Input({ source: new BlobSource(o.file), formats: ALL_FORMATS });
+  let studio: Awaited<ReturnType<typeof createStudioProcessor>> | undefined;
+  try {
+  if (o.studio) studio = await createStudioProcessor(o.studio, o.end - o.start);
   const audioTrack = await input.getPrimaryAudioTrack();
   if (!audioTrack) throw new Error("ဒီဗီဒီယိုမှာ မူရင်းအသံ track မပါလို့ မလုပ်နိုင်ပါ");
   const output = new Output({ format: new Mp4OutputFormat({ fastStart: "in-memory" }), target: new BufferTarget() });
@@ -130,7 +135,7 @@ export async function renderPart(o: RenderPartOpts): Promise<Blob> {
   const conversion = await Conversion.init({
     input, output,
     trim: { start: o.start, end: o.end },
-    video: { codec: "avc" },
+    video: { codec: "avc", ...(studio ? { forceTranscode: true, process: studio.process } : {}) },
     audio: {
       codec: "aac", numberOfChannels: 2, sampleRate: OUT_RATE, forceTranscode: true,
       processedNumberOfChannels: 2, processedSampleRate: OUT_RATE,
@@ -167,8 +172,10 @@ export async function renderPart(o: RenderPartOpts): Promise<Blob> {
   }
   conversion.onProgress = (p) => o.onProgress?.(p);
   await conversion.execute();
-  const buf = (output.target as BufferTarget).buffer!;
+  const buf = (output.target as BufferTarget).buffer;
+  if (!buf) throw new Error("MP4 ဖိုင် ထုတ်မရပါ");
   return new Blob([buf], { type: "video/mp4" });
+  } finally { studio?.dispose(); input.dispose(); }
 }
 
 /** Parses "[MM:SS] text" / "[H:MM:SS] text" paragraphs. */
